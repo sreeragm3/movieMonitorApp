@@ -23,19 +23,32 @@ class MonitorWorker(
         }
 
         try {
+            val fetchResult = WebViewPageFetcher.fetchPageHtml(applicationContext, url)
+            if (fetchResult is WebViewPageFetcher.FetchResult.Error) {
+                prefs.edit().putString(KEY_LAST_STATUS, "Error: ${fetchResult.message}").apply()
+                return@withContext if (fetchResult.isBlocked) {
+                    Result.failure()
+                } else {
+                    Result.retry()
+                }
+            }
+
+            val html = (fetchResult as WebViewPageFetcher.FetchResult.Success).html
+
             if (!Python.isStarted()) {
                 Python.start(AndroidPlatform(applicationContext))
             }
 
             val py = Python.getInstance()
             val scraperModule = py.getModule("scraper")
-            val resultObj = scraperModule.callAttr("check_movie_on_url", movieName, url)
+            val resultObj = scraperModule.callAttr("check_movie_in_html", movieName, html)
             val resultMap = resultObj.asMap()
 
             val error = resultMap[py.getBuiltins().callAttr("str", "error")]?.toString().orEmpty()
             if (error.isNotEmpty()) {
                 prefs.edit().putString(KEY_LAST_STATUS, "Error: $error").apply()
-                return@withContext Result.retry()
+                val isBlocked = "403" in error || "Cloudflare" in error || "Access denied" in error
+                return@withContext if (isBlocked) Result.failure() else Result.retry()
             }
 
             val found = resultMap[py.getBuiltins().callAttr("str", "found")]?.toBoolean() ?: false
@@ -75,6 +88,7 @@ class MonitorWorker(
 
     companion object {
         const val WORK_NAME = "movie_monitor_periodic_work"
+        const val ONE_TIME_WORK_NAME = "movie_monitor_one_time_work"
         const val PREFS_NAME = "movie_monitor_prefs"
         const val KEY_MOVIE_NAME = "movie_name"
         const val KEY_URL = "target_url"

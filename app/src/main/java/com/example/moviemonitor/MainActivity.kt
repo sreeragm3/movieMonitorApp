@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
@@ -28,6 +29,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etUrl: EditText
     private lateinit var etIntervalMinutes: EditText
     private lateinit var tvStatus: TextView
+    private var awaitingManualCheck = false
 
     private val requestNotificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -64,12 +66,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnStop.setOnClickListener {
-            WorkManager.getInstance(this).cancelUniqueWork(MonitorWorker.WORK_NAME)
+            awaitingManualCheck = false
+            val wm = WorkManager.getInstance(this)
+            wm.cancelUniqueWork(MonitorWorker.WORK_NAME)
+            wm.cancelUniqueWork(MonitorWorker.ONE_TIME_WORK_NAME)
             tvStatus.text = "Status: Stopped"
         }
 
         btnCheckNow.setOnClickListener {
             if (saveInputsAndGetInterval() == null) return@setOnClickListener
+            awaitingManualCheck = true
             val oneTimeRequest = OneTimeWorkRequestBuilder<MonitorWorker>()
                 .setConstraints(
                     Constraints.Builder()
@@ -78,7 +84,11 @@ class MainActivity : AppCompatActivity() {
                 )
                 .build()
 
-            WorkManager.getInstance(this).enqueue(oneTimeRequest)
+            WorkManager.getInstance(this).enqueueUniqueWork(
+                MonitorWorker.ONE_TIME_WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
+                oneTimeRequest
+            )
             tvStatus.text = "Status: Running immediate check..."
         }
     }
@@ -183,29 +193,53 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun observeWorkerStatus() {
-        WorkManager.getInstance(this)
-            .getWorkInfosForUniqueWorkLiveData(MonitorWorker.WORK_NAME)
+        val workManager = WorkManager.getInstance(this)
+
+        workManager.getWorkInfosForUniqueWorkLiveData(MonitorWorker.WORK_NAME)
             .observe(this) { workInfos ->
                 val latest = workInfos?.lastOrNull() ?: return@observe
-                val prefs = getSharedPreferences(MonitorWorker.PREFS_NAME, Context.MODE_PRIVATE)
-                val lastMsg = prefs.getString(MonitorWorker.KEY_LAST_STATUS, "")
-                val intervalMinutes = prefs.getLong(
-                    MonitorWorker.KEY_INTERVAL_MINUTES,
-                    MonitorWorker.DEFAULT_INTERVAL_MINUTES
-                )
-                val stateText = when (latest.state) {
-                    WorkInfo.State.ENQUEUED -> "Scheduled (every ${intervalMinutes}m)"
-                    WorkInfo.State.RUNNING -> "Checking page now..."
-                    WorkInfo.State.SUCCEEDED -> "Last run succeeded (every ${intervalMinutes}m)"
-                    WorkInfo.State.FAILED -> "Last run failed"
-                    WorkInfo.State.BLOCKED -> "Waiting for network/constraints"
-                    WorkInfo.State.CANCELLED -> "Stopped"
+                if (awaitingManualCheck && latest.state == WorkInfo.State.ENQUEUED) {
+                    return@observe
                 }
-                tvStatus.text = if (!lastMsg.isNullOrBlank()) {
-                    "$stateText — $lastMsg"
-                } else {
-                    stateText
+                renderWorkState(latest, isOneTime = false)
+            }
+
+        workManager.getWorkInfosForUniqueWorkLiveData(MonitorWorker.ONE_TIME_WORK_NAME)
+            .observe(this) { workInfos ->
+                val latest = workInfos?.lastOrNull() ?: return@observe
+                val isActive = latest.state == WorkInfo.State.RUNNING ||
+                    latest.state == WorkInfo.State.ENQUEUED ||
+                    latest.state == WorkInfo.State.BLOCKED
+                if (isActive) {
+                    renderWorkState(latest, isOneTime = true)
+                } else if (awaitingManualCheck && latest.state.isFinished) {
+                    awaitingManualCheck = false
+                    renderWorkState(latest, isOneTime = true)
                 }
             }
+    }
+
+    private fun renderWorkState(latest: WorkInfo, isOneTime: Boolean) {
+        val prefs = getSharedPreferences(MonitorWorker.PREFS_NAME, Context.MODE_PRIVATE)
+        val lastMsg = prefs.getString(MonitorWorker.KEY_LAST_STATUS, "")
+        val intervalMinutes = prefs.getLong(
+            MonitorWorker.KEY_INTERVAL_MINUTES,
+            MonitorWorker.DEFAULT_INTERVAL_MINUTES
+        )
+        val stateText = when (latest.state) {
+            WorkInfo.State.ENQUEUED ->
+                if (isOneTime) "Immediate check queued..." else "Scheduled (every ${intervalMinutes}m)"
+            WorkInfo.State.RUNNING -> "Checking page now..."
+            WorkInfo.State.SUCCEEDED ->
+                if (isOneTime) "Last check succeeded" else "Last run succeeded (every ${intervalMinutes}m)"
+            WorkInfo.State.FAILED -> "Last run failed"
+            WorkInfo.State.BLOCKED -> "Waiting for network/constraints"
+            WorkInfo.State.CANCELLED -> "Stopped"
+        }
+        tvStatus.text = if (!lastMsg.isNullOrBlank()) {
+            "$stateText — $lastMsg"
+        } else {
+            stateText
+        }
     }
 }

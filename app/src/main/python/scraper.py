@@ -29,31 +29,10 @@ def build_movie_pattern(movie_name: str):
     return re.compile(f"{prefix}{re.escape(cleaned)}{suffix}", re.IGNORECASE)
 
 
-def check_movie_on_url(movie_name: str, url: str) -> dict:
-    target_url = url.strip()
-    if not target_url.startswith(("http://", "https://")):
-        return {
-            "found": False,
-            "matched_text": "",
-            "error": "URL must start with http:// or https://",
-        }
-
-    pattern = build_movie_pattern(movie_name)
-    session = requests.Session()
-
+def check_movie_in_html(movie_name: str, html: str) -> dict:
     try:
-        response = session.get(target_url, headers=HEADERS, timeout=TIMEOUT)
-
-        if response.status_code == 403:
-            return {
-                "found": False,
-                "matched_text": "",
-                "error": "Access denied (403) by BookMyShow.",
-            }
-
-        response.raise_for_status()
-
-        soup = BeautifulSoup(response.text, "html.parser")
+        pattern = build_movie_pattern(movie_name)
+        soup = BeautifulSoup(html, "html.parser")
         title = soup.title.get_text(strip=True) if soup.title else ""
         if "attention required" in title.lower() or "just a moment" in title.lower():
             return {
@@ -88,6 +67,42 @@ def check_movie_on_url(movie_name: str, url: str) -> dict:
             "matched_text": "",
             "error": "",
         }
+    except Exception as exc:
+        return {
+            "found": False,
+            "matched_text": "",
+            "error": str(exc),
+        }
+
+
+def check_movie_on_url(movie_name: str, url: str) -> dict:
+    target_url = url.strip()
+    if not target_url.startswith(("http://", "https://")):
+        return {
+            "found": False,
+            "matched_text": "",
+            "error": "URL must start with http:// or https://",
+        }
+
+    build_movie_pattern(movie_name)
+    session = requests.Session()
+
+    try:
+        response = session.get(target_url, headers=HEADERS, timeout=TIMEOUT)
+
+        if response.status_code == 403:
+            server = response.headers.get("Server", "")
+            cf_ray = response.headers.get("CF-RAY", "")
+            details = ", ".join(part for part in (server, f"cf-ray={cf_ray}" if cf_ray else "") if part)
+            suffix = f" [{details}]" if details else ""
+            return {
+                "found": False,
+                "matched_text": "",
+                "error": f"Access denied (403) by BookMyShow{suffix}.",
+            }
+
+        response.raise_for_status()
+        return check_movie_in_html(movie_name, response.text)
 
     except Exception as exc:
         return {
