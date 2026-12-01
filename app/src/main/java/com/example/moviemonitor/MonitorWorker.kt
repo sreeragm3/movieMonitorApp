@@ -78,8 +78,11 @@ class MonitorWorker(
         const val PREFS_NAME = "movie_monitor_prefs"
         const val KEY_MOVIE_NAME = "movie_name"
         const val KEY_URL = "target_url"
+        const val KEY_INTERVAL_MINUTES = "interval_minutes"
         const val KEY_ALREADY_NOTIFIED = "already_notified"
         const val KEY_LAST_NOTIFIED_KEY = "last_notified_key"
         const val KEY_LAST_STATUS = "last_status"
+        const val MIN_INTERVAL_MINUTES = 15L
+        const val DEFAULT_INTERVAL_MINUTES = 15L
     }
 }

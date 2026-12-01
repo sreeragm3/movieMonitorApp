@@ -1,4 +1,5 @@
 import re
+from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 import requests
 
@@ -11,11 +12,16 @@ HEADERS = {
         "Chrome/131.0.0.0 Mobile Safari/537.36"
     ),
     "Accept": (
-        "text/html,application/xhtml+xml,"
-        "application/xml;q=0.9,image/avif,"
-        "image/webp,*/*;q=0.8"
+        "text/html,application/xhtml+xml,application/xml;q=0.9,"
+        "image/avif,image/webp,image/apng,*/*;q=0.8"
     ),
-    "Accept-Language": "en-IN,en;q=0.9",
+    "Accept-Language": "en-IN,en-US;q=0.9,en;q=0.8",
+    "Accept-Encoding": "gzip, deflate, br",
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "same-origin",
+    "Sec-Fetch-User": "?1",
 }
 
 
@@ -41,9 +47,25 @@ def check_movie_on_url(movie_name: str, url: str) -> dict:
         }
 
     pattern = build_movie_pattern(movie_name)
+    parsed = urlparse(target_url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+
+    session = requests.Session()
+    session.headers.update(HEADERS)
 
     try:
-        response = requests.get(target_url, headers=HEADERS, timeout=TIMEOUT)
+        # Warm up session cookies on the site origin before requesting the target URL.
+        # Ignore warmup failures so direct target requests can still proceed if root is restricted.
+        try:
+            session.get(f"{origin}/", timeout=TIMEOUT)
+        except requests.RequestException:
+            pass
+
+        response = session.get(
+            target_url,
+            headers={"Referer": f"{origin}/"},
+            timeout=TIMEOUT,
+        )
 
         if response.status_code == 403:
             return {
@@ -96,3 +118,5 @@ def check_movie_on_url(movie_name: str, url: str) -> dict:
             "matched_text": "",
             "error": str(exc),
         }
+    finally:
+        session.close()

@@ -26,6 +26,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var etMovieName: EditText
     private lateinit var etUrl: EditText
+    private lateinit var etIntervalMinutes: EditText
     private lateinit var tvStatus: TextView
 
     private val requestNotificationPermission =
@@ -45,6 +46,7 @@ class MainActivity : AppCompatActivity() {
 
         etMovieName = findViewById(R.id.etMovieName)
         etUrl = findViewById(R.id.etUrl)
+        etIntervalMinutes = findViewById(R.id.etIntervalMinutes)
         tvStatus = findViewById(R.id.tvStatus)
 
         val btnStart = findViewById<Button>(R.id.btnStart)
@@ -56,9 +58,9 @@ class MainActivity : AppCompatActivity() {
         observeWorkerStatus()
 
         btnStart.setOnClickListener {
-            if (!saveInputsIfValid()) return@setOnClickListener
-            schedulePeriodicCheck()
-            tvStatus.text = "Status: Scheduled every 15 minutes (minimum WorkManager interval)"
+            val intervalMinutes = saveInputsAndGetInterval() ?: return@setOnClickListener
+            schedulePeriodicCheck(intervalMinutes)
+            tvStatus.text = "Status: Scheduled every $intervalMinutes minutes"
         }
 
         btnStop.setOnClickListener {
@@ -67,7 +69,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnCheckNow.setOnClickListener {
-            if (!saveInputsIfValid()) return@setOnClickListener
+            if (saveInputsAndGetInterval() == null) return@setOnClickListener
             val oneTimeRequest = OneTimeWorkRequestBuilder<MonitorWorker>()
                 .setConstraints(
                     Constraints.Builder()
@@ -98,23 +100,48 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(MonitorWorker.PREFS_NAME, Context.MODE_PRIVATE)
         etMovieName.setText(prefs.getString(MonitorWorker.KEY_MOVIE_NAME, ""))
         etUrl.setText(prefs.getString(MonitorWorker.KEY_URL, ""))
+        val savedInterval = prefs.getLong(
+            MonitorWorker.KEY_INTERVAL_MINUTES,
+            MonitorWorker.DEFAULT_INTERVAL_MINUTES
+        )
+        etIntervalMinutes.setText(savedInterval.toString())
+
         val lastStatus = prefs.getString(MonitorWorker.KEY_LAST_STATUS, null)
         if (!lastStatus.isNullOrBlank()) {
-            tvStatus.text = "Last result: $lastStatus"
+            tvStatus.text = "Last result: $lastStatus (every ${savedInterval}m)"
         }
     }
 
-    private fun saveInputsIfValid(): Boolean {
+    private fun saveInputsAndGetInterval(): Long? {
         val movie = etMovieName.text.toString().trim()
         val url = etUrl.text.toString().trim()
+        val rawInterval = etIntervalMinutes.text.toString().trim()
 
         if (movie.isEmpty()) {
             etMovieName.error = "Enter a movie name"
-            return false
+            return null
         }
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             etUrl.error = "Enter a valid http:// or https:// URL"
-            return false
+            return null
+        }
+
+        val parsedInterval = rawInterval.toLongOrNull()
+        if (parsedInterval == null || parsedInterval <= 0L) {
+            etIntervalMinutes.error = "Enter a positive number of minutes (min 15)"
+            return null
+        }
+
+        val effectiveInterval = if (parsedInterval < MonitorWorker.MIN_INTERVAL_MINUTES) {
+            etIntervalMinutes.setText(MonitorWorker.MIN_INTERVAL_MINUTES.toString())
+            Toast.makeText(
+                this,
+                "Android WorkManager minimum interval is 15 minutes; set to 15m.",
+                Toast.LENGTH_LONG
+            ).show()
+            MonitorWorker.MIN_INTERVAL_MINUTES
+        } else {
+            parsedInterval
         }
 
         val prefs = getSharedPreferences(MonitorWorker.PREFS_NAME, Context.MODE_PRIVATE)
@@ -124,6 +151,7 @@ class MainActivity : AppCompatActivity() {
         prefs.edit()
             .putString(MonitorWorker.KEY_MOVIE_NAME, movie)
             .putString(MonitorWorker.KEY_URL, url)
+            .putLong(MonitorWorker.KEY_INTERVAL_MINUTES, effectiveInterval)
             .apply {
                 if (previousKey != newKey) {
                     putBoolean(MonitorWorker.KEY_ALREADY_NOTIFIED, false)
@@ -132,17 +160,16 @@ class MainActivity : AppCompatActivity() {
             }
             .apply()
 
-        return true
+        return effectiveInterval
     }
 
-    private fun schedulePeriodicCheck() {
+    private fun schedulePeriodicCheck(intervalMinutes: Long) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
-        // Android WorkManager enforces a minimum interval of 15 minutes
         val periodicRequest = PeriodicWorkRequestBuilder<MonitorWorker>(
-            15, TimeUnit.MINUTES
+            intervalMinutes, TimeUnit.MINUTES
         )
             .setConstraints(constraints)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
@@ -162,10 +189,14 @@ class MainActivity : AppCompatActivity() {
                 val latest = workInfos?.lastOrNull() ?: return@observe
                 val prefs = getSharedPreferences(MonitorWorker.PREFS_NAME, Context.MODE_PRIVATE)
                 val lastMsg = prefs.getString(MonitorWorker.KEY_LAST_STATUS, "")
+                val intervalMinutes = prefs.getLong(
+                    MonitorWorker.KEY_INTERVAL_MINUTES,
+                    MonitorWorker.DEFAULT_INTERVAL_MINUTES
+                )
                 val stateText = when (latest.state) {
-                    WorkInfo.State.ENQUEUED -> "Scheduled (every ~15m)"
+                    WorkInfo.State.ENQUEUED -> "Scheduled (every ${intervalMinutes}m)"
                     WorkInfo.State.RUNNING -> "Checking page now..."
-                    WorkInfo.State.SUCCEEDED -> "Last run succeeded"
+                    WorkInfo.State.SUCCEEDED -> "Last run succeeded (every ${intervalMinutes}m)"
                     WorkInfo.State.FAILED -> "Last run failed"
                     WorkInfo.State.BLOCKED -> "Waiting for network/constraints"
                     WorkInfo.State.CANCELLED -> "Stopped"

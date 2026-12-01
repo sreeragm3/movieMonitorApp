@@ -27,6 +27,14 @@
         android:layout_height="wrap_content"
         android:hint="Website URL to scrape"
         android:inputType="textUri"
+        android:layout_marginBottom="12dp" />
+
+    <EditText
+        android:id="@+id/etIntervalMinutes"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="Check frequency in minutes (min 15, e.g., 15 or 30)"
+        android:inputType="number"
         android:layout_marginBottom="16dp" />
 
     <LinearLayout
@@ -63,7 +71,7 @@
         android:id="@+id/tvStatus"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Status: Idle (WorkManager checks every ~15 mins)"
+        android:text="Status: Idle (WorkManager min interval is 15 mins)"
         android:textSize="14sp" />
 
 </LinearLayout>
